@@ -34,7 +34,6 @@ DB.execute <<~SQL
     data_devolucao TEXT
   )
 SQL
-
 RECURSOS = {
   'autores' => %w[nome nacionalidade],
   'livros' => %w[titulo ano autor_id],
@@ -95,17 +94,10 @@ get '/' do
       <h2>Resposta</h2><pre id="result">Ainda não foi enviado nenhum pedido.</pre>
     </main>
     <script>
-      const exemplos = {
-        autores: {nome:"José Saramago", nacionalidade:"Portuguesa"},
-        livros: {titulo:"A Viagem do Elefante", ano:2008, autor_id:1},
-        emprestimos: {leitor:"Ana Silva", livro_id:1, data_emprestimo:"2026-11-30", data_devolucao:null}
-      };
       const recurso = document.querySelector('#resource');
       const corpo = document.querySelector('#body');
       const id = document.querySelector('#id');
-      function atualizaExemplo(){ corpo.value = JSON.stringify(exemplos[recurso.value], null, 2); }
-      recurso.addEventListener('change', atualizaExemplo);
-      atualizaExemplo();
+      corpo.value = '';
       document.querySelector('#send').addEventListener('click', async () => {
         const metodo = document.querySelector('#method').value;
         const itemId = id.value.trim();
