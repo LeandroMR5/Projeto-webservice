@@ -3,58 +3,59 @@ require 'sqlite3'
 require 'json'
 require 'base64'
 
-# Abre a base de dados SQLite e ativa as regras das chaves estrangeiras.
-DB = SQLite3::Database.new('biblioteca.db')
+# Abre uma base de dados propria para o hospital.
+DB = SQLite3::Database.new('hospital.db')
 DB.results_as_hash = true
 DB.execute('PRAGMA foreign_keys = ON')
 
-# Cria as tabelas se ainda não existirem. Os livros pertencem a autores
-# e os empréstimos estão associados a livros.
+# Cria as tabelas e liga consultas aos respetivos pacientes e medicos.
 DB.execute <<~SQL
-  CREATE TABLE IF NOT EXISTS autores (
+  CREATE TABLE IF NOT EXISTS pacientes (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     nome TEXT NOT NULL,
-    nacionalidade TEXT
+    data_nascimento TEXT,
+    telefone TEXT
   )
 SQL
 DB.execute <<~SQL
-  CREATE TABLE IF NOT EXISTS livros (
+  CREATE TABLE IF NOT EXISTS medicos (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    titulo TEXT NOT NULL,
-    ano INTEGER,
-    autor_id INTEGER NOT NULL REFERENCES autores(id)
+    nome TEXT NOT NULL,
+    especialidade TEXT NOT NULL
   )
 SQL
 DB.execute <<~SQL
-  CREATE TABLE IF NOT EXISTS emprestimos (
+  CREATE TABLE IF NOT EXISTS consultas (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    leitor TEXT NOT NULL,
-    livro_id INTEGER NOT NULL REFERENCES livros(id),
-    data_emprestimo TEXT NOT NULL,
-    data_devolucao TEXT
+    paciente_id INTEGER NOT NULL REFERENCES pacientes(id),
+    medico_id INTEGER NOT NULL REFERENCES medicos(id),
+    data_hora TEXT NOT NULL,
+    motivo TEXT,
+    estado TEXT NOT NULL DEFAULT 'Agendada'
   )
 SQL
+
+# Lista de recursos e campos permitidos pela API.
 RECURSOS = {
-  'autores' => %w[nome nacionalidade],
-  'livros' => %w[titulo ano autor_id],
-  'emprestimos' => %w[leitor livro_id data_emprestimo data_devolucao]
+  'pacientes' => %w[nome data_nascimento telefone],
+  'medicos' => %w[nome especialidade],
+  'consultas' => %w[paciente_id medico_id data_hora motivo estado]
 }.freeze
 
-# Protege os pedidos da API com autenticação Basic.
-# A página inicial fica pública; os pedidos da API exigem credenciais.
+# Protege os pedidos da API com autenticacao Basic; a pagina inicial fica publica.
 before do
-  if request.path_info != '/'
-  auth = request.env['HTTP_AUTHORIZATION'].to_s
-  username, password = auth.start_with?('Basic ') ? Base64.decode64(auth[6..]).split(':', 2) : []
-  unless username == 'aluno' && password == '12345'
-    response['WWW-Authenticate'] = 'Basic realm="Biblioteca API"'
-    halt 401, { erro: 'Autenticação necessária' }.to_json
-  end
+  unless request.path_info == '/'
+    auth = request.env['HTTP_AUTHORIZATION'].to_s
+    utilizador, palavra_passe = auth.start_with?('Basic ') ? Base64.decode64(auth[6..]).split(':', 2) : []
+    unless utilizador == 'aluno' && palavra_passe == '12345'
+      response['WWW-Authenticate'] = 'Basic realm="Hospital API"'
+      halt 401, { erro: 'Autenticacao necessaria' }.to_json
+    end
     content_type :json
   end
 end
 
-# Mostra uma página para experimentar a API no navegador.
+# Pagina simples para simular os pedidos CRUD no navegador.
 get '/' do
   content_type :html
   <<~HTML
@@ -63,7 +64,7 @@ get '/' do
     <head>
       <meta charset="utf-8">
       <meta name="viewport" content="width=device-width, initial-scale=1">
-      <title>Biblioteca API</title>
+      <title>API do Hospital</title>
       <style>
         body{font:16px Arial,sans-serif;max-width:850px;margin:36px auto;padding:0 18px;color:#243044;background:#f5f7fb}
         main{background:white;padding:24px;border-radius:12px;box-shadow:0 3px 18px #18243a12}
@@ -76,75 +77,74 @@ get '/' do
       </style>
     </head>
     <body><main>
-      <h1>Biblioteca API</h1>
-      <p>Usa esta página para experimentar os pedidos CRUD da API. A API continua protegida por Basic Auth.</p>
+      <h1>API do Hospital</h1>
+      <p>Usa esta pagina para testar os pedidos CRUD. A API exige autenticacao.</p>
       <div class="row">
         <div><label for="user">Utilizador</label><input id="user" value="aluno"></div>
         <div><label for="password">Palavra-passe</label><input id="password" type="password" value="12345"></div>
       </div>
       <div class="row">
-        <div><label for="resource">Recurso</label><select id="resource"><option value="autores">Autores</option><option value="livros">Livros</option><option value="emprestimos">Empréstimos</option></select></div>
-        <div><label for="method">Método HTTP</label><select id="method"><option>GET</option><option>POST</option><option>PUT</option><option>DELETE</option></select></div>
+        <div><label for="resource">Recurso</label><select id="resource"><option value="pacientes">Pacientes</option><option value="medicos">Medicos</option><option value="consultas">Consultas</option></select></div>
+        <div><label for="method">Metodo HTTP</label><select id="method"><option>GET</option><option>POST</option><option>PUT</option><option>DELETE</option></select></div>
       </div>
-      <label for="id">ID (deixa vazio para listar ou criar)</label><input id="id" placeholder="Ex.: 1">
-      <label for="body">Corpo JSON (usado em POST e PUT)</label>
-      <textarea id="body" spellcheck="false"></textarea>
-      <small>Livros precisam de autor_id existente; empréstimos precisam de livro_id existente. As datas usam AAAA-MM-DD.</small><br>
+      <label for="id">ID (deixa vazio para listar ou criar)</label><input id="id">
+      <label for="body">Corpo JSON (usado em POST e PUT)</label><textarea id="body" spellcheck="false"></textarea>
+      <small>Consulta requer paciente_id, medico_id e data_hora. Usa IDs existentes.</small><br>
       <button id="send">Enviar pedido</button>
-      <h2>Resposta</h2><pre id="result">Ainda não foi enviado nenhum pedido.</pre>
+      <h2>Resposta</h2><pre id="result">Ainda nao foi enviado nenhum pedido.</pre>
     </main>
     <script>
       const recurso = document.querySelector('#resource');
-      const corpo = document.querySelector('#body');
       const id = document.querySelector('#id');
-      corpo.value = '';
       document.querySelector('#send').addEventListener('click', async () => {
         const metodo = document.querySelector('#method').value;
         const itemId = id.value.trim();
         if ((metodo === 'PUT' || metodo === 'DELETE') && !itemId) { alert('Indica o ID para atualizar ou apagar.'); return; }
         const url = '/api/' + recurso.value + ((metodo === 'GET' && itemId) || metodo === 'PUT' || metodo === 'DELETE' ? '/' + itemId : '');
-        const user = document.querySelector('#user').value;
-        const password = document.querySelector('#password').value;
-        const options = {method: metodo, headers: {'Authorization': 'Basic ' + btoa(user + ':' + password)}};
+        const utilizador = document.querySelector('#user').value;
+        const palavraPasse = document.querySelector('#password').value;
+        const opcoes = {method: metodo, headers: {'Authorization': 'Basic ' + btoa(utilizador + ':' + palavraPasse)}};
         if (metodo === 'POST' || metodo === 'PUT') {
-          options.headers['Content-Type'] = 'application/json';
-          options.body = corpo.value;
+          opcoes.headers['Content-Type'] = 'application/json';
+          opcoes.body = document.querySelector('#body').value;
         }
-        const output = document.querySelector('#result');
+        const resultado = document.querySelector('#result');
         try {
-          const response = await fetch(url, options);
-          const text = await response.text();
-          output.textContent = 'HTTP ' + response.status + (text ? '\\n' + text : ' — sem conteúdo');
-        } catch (error) { output.textContent = 'Não foi possível contactar a API: ' + error; }
+          const resposta = await fetch(url, opcoes);
+          const texto = await resposta.text();
+          resultado.textContent = 'HTTP ' + resposta.status + (texto ? '\\n' + texto : ' - sem conteudo');
+        } catch (erro) { resultado.textContent = 'Nao foi possivel contactar a API: ' + erro; }
       });
     </script></body></html>
   HTML
 end
 
-# Confirma que o recurso existe antes de o usar numa consulta SQL.
+# Confirma que o recurso existe antes de construir a consulta SQL.
 def recurso(nome)
-  RECURSOS[nome] || halt(404, { erro: 'Recurso não encontrado' }.to_json)
+  RECURSOS[nome] || halt(404, { erro: 'Recurso nao encontrado' }.to_json)
 end
 
-# Lê o JSON enviado pelo cliente e trata erros de formato.
+# Le o JSON enviado pelo cliente e responde com erro se estiver mal formado.
 def ler_json
-  JSON.parse(request.body.read)
+  dados = JSON.parse(request.body.read)
+  halt 400, { erro: 'O corpo tem de ser um objeto JSON' }.to_json unless dados.is_a?(Hash)
+  dados
 rescue JSON::ParserError
-  halt 400, { erro: 'JSON inválido' }.to_json
+  halt 400, { erro: 'JSON invalido' }.to_json
 end
 
 # Converte uma linha da base de dados num objeto com os campos do recurso.
 def mostrar(linha, campos)
-  campos.each_with_object({ id: linha['id'] }) { |campo, obj| obj[campo] = linha[campo] }
+  campos.each_with_object({ id: linha['id'] }) { |campo, objeto| objeto[campo] = linha[campo] }
 end
 
-# GET /api/autores: devolve a coleção de registos.
+# GET /api/pacientes lista todos os pacientes; o mesmo vale para os outros recursos.
 get '/api/:recurso' do
   campos = recurso(params[:recurso])
   DB.execute("SELECT * FROM #{params[:recurso]}").map { |linha| mostrar(linha, campos) }.to_json
 end
 
-# POST /api/autores: cria um novo registo.
+# POST cria um registo e devolve 201 Created com a sua localizacao.
 post '/api/:recurso' do
   nome = params[:recurso]
   campos = recurso(nome)
@@ -158,40 +158,39 @@ post '/api/:recurso' do
   mostrar(DB.get_first_row("SELECT * FROM #{nome} WHERE id = ?", id), campos).to_json
 end
 
-# GET /api/autores/1: procura um registo pelo ID.
+# GET por ID devolve um registo ou 404 quando nao existe.
 get '/api/:recurso/:id' do
   campos = recurso(params[:recurso])
   linha = DB.get_first_row("SELECT * FROM #{params[:recurso]} WHERE id = ?", params[:id])
-  halt 404, { erro: 'ID não encontrado' }.to_json unless linha
+  halt 404, { erro: 'ID nao encontrado' }.to_json unless linha
   mostrar(linha, campos).to_json
 end
 
-# PUT /api/autores/1: atualiza um registo existente.
+# PUT atualiza todos os campos permitidos de um registo existente.
 put '/api/:recurso/:id' do
   nome = params[:recurso]
   campos = recurso(nome)
   dados = ler_json
   valores = campos.map { |campo| dados[campo] }
-  sets = campos.map { |campo| "#{campo} = ?" }.join(', ')
-  DB.execute("UPDATE #{nome} SET #{sets} WHERE id = ?", valores + [params[:id]])
-  halt 404, { erro: 'ID não encontrado' }.to_json if DB.changes.zero?
+  conjuntos = campos.map { |campo| "#{campo} = ?" }.join(', ')
+  DB.execute("UPDATE #{nome} SET #{conjuntos} WHERE id = ?", valores + [params[:id]])
+  halt 404, { erro: 'ID nao encontrado' }.to_json if DB.changes.zero?
   mostrar(DB.get_first_row("SELECT * FROM #{nome} WHERE id = ?", params[:id]), campos).to_json
 end
 
-# DELETE /api/autores/1: apaga um registo pelo ID.
+# DELETE remove um registo e devolve 204 No Content.
 delete '/api/:recurso/:id' do
   recurso(params[:recurso])
   DB.execute("DELETE FROM #{params[:recurso]} WHERE id = ?", params[:id])
-  halt 404, { erro: 'ID não encontrado' }.to_json if DB.changes.zero?
+  halt 404, { erro: 'ID nao encontrado' }.to_json if DB.changes.zero?
   status 204
   body ''
 end
 
-# Devolve um erro claro quando os dados violam uma regra da base de dados,
-# por exemplo ao apagar um autor que ainda tem livros associados.
+# Trata referencias invalidas e registos relacionados que nao podem ser apagados.
 error SQLite3::ConstraintException do
   status 400
-  { erro: 'Dados inválidos ou recurso ainda relacionado' }.to_json
+  { erro: 'Dados invalidos ou recurso ainda relacionado' }.to_json
 end
 
 # Inicia o servidor local na porta 5000.
